@@ -1045,6 +1045,7 @@
             div.className = `feedback-line ${type}`;
             div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
             container.appendChild(div);
+            while (container.childElementCount > 300) container.firstElementChild.remove();
             // Auto-scroll
             const area = document.getElementById('feedbackArea');
             area.scrollTop = area.scrollHeight;
@@ -1497,7 +1498,7 @@
             tunerLoadModels();
             tunerRefresh();
             if (!tunerTimer) tunerTimer = setInterval(() => {
-                if (document.getElementById('tab-optimizer').classList.contains('active')) tunerRefresh();
+                if (!document.hidden && document.getElementById('tab-optimizer').classList.contains('active')) tunerRefresh();
             }, 3000);
         }
 
@@ -2101,6 +2102,7 @@
         }
 
         function refreshLogViewer() {
+            if (document.hidden) return;
             if (document.querySelector('[data-tab="logs"]').classList.contains('active')) {
                 loadLogs();
             }
@@ -2110,8 +2112,14 @@
         refreshAll();
         loadModelsList();
         
-        // Auto-refresh status every 30 seconds
-        setInterval(refreshAll, 30000);
+        // Auto-refresh status every 30 seconds while the page is on screen, and at once when it comes back.
+        // Each refresh runs nvidia-smi and several system queries on this PC, so a hidden tab asks for nothing.
+        setInterval(() => { if (!document.hidden) refreshAll(); }, 30000);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) return;
+            refreshAll();
+            refreshLogViewer();
+        });
     </script>
 </body>
 </html>
