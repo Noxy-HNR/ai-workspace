@@ -20,7 +20,12 @@ $AssistantPython = Join-Path $AssistantRoot '.venv\Scripts\python.exe'
 $TelegramRoot = Join-Path $Root 'TelegramBot'
 $TelegramStart = Join-Path $TelegramRoot 'start-telegram-bot.ps1'
 $TelegramStop = Join-Path $TelegramRoot 'stop-telegram-bot.ps1'
-. (Join-Path $TelegramRoot 'service-management.ps1')
+$TelegramService = Join-Path $TelegramRoot 'service-management.ps1'
+if (Test-Path -LiteralPath $TelegramService) { . $TelegramService }
+else {
+    # The bot is optional. Without this, a missing folder made every status poll fail after doing all its work.
+    function Get-RelayServiceStatus { param([int]$Port) @{ running = $false; pid = $null; startTime = ''; port = $Port; url = "http://127.0.0.1:$Port"; error = 'TelegramBot is not installed' } }
+}
 $DashboardFile = Join-Path $Root 'dashboard.html'
 $LogDir = Join-Path $Root 'Logs'
 $ModelsDir = Join-Path $Root 'models'
@@ -46,6 +51,16 @@ New-Item -ItemType Directory -Force -Path $ScriptsLogDir | Out-Null
 # meant to be live-tailed, not kept forever.
 $script:ScriptRuns = @{}
 
+function Test-PortListening {
+    # Whether anything on this PC listens on the port, from Windows' own table: a few milliseconds, no
+    # connection attempt. Connecting to a closed localhost port takes the whole timeout instead.
+    param([int]$Port)
+    foreach ($listener in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+        if ($listener.Port -eq $Port) { return $true }
+    }
+    return $false
+}
+
 function Test-PortOpen {
     # A closed localhost port does NOT fail fast through Invoke-WebRequest/RestMethod on
     # this system -- it was observed to sit out nearly the entire -TimeoutSec instead of
@@ -54,6 +69,7 @@ function Test-PortOpen {
     # in a few hundred ms either way, so every "is X listening" check probes with this
     # first and only pays for a full HTTP round-trip once a socket is confirmed open.
     param([string]$HostName = '127.0.0.1', [int]$Port, [int]$TimeoutMs = 300)
+    if ($HostName -eq '127.0.0.1' -and -not (Test-PortListening $Port)) { return $false }
     try {
         $tcp = New-Object System.Net.Sockets.TcpClient
         $iar = $tcp.BeginConnect($HostName, $Port, $null, $null)
@@ -76,6 +92,7 @@ function Test-Http {
 
 function Get-PortPid {
     param([int]$Port)
+    if (-not (Test-PortListening $Port)) { return $null }
     try {
         $c = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -First 1
         if ($c) { return [int]$c.OwningProcess }
@@ -184,9 +201,12 @@ function Get-ServiceStatus {
     $totalRam = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
     $usedRam = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB, 1)
     $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-    # One CIM query reused for name/cores/threads -- this used to be three separate
-    # Get-CimInstance Win32_Processor calls, each costing roughly a second.
-    $cpuInfo = Get-CimInstance Win32_Processor
+    # The processor's name and core counts never change, and a full Win32_Processor query takes about a
+    # second (it samples the load), so they are read once, and only those properties.
+    if (-not $script:CpuInfo) {
+        $script:CpuInfo = @(Get-CimInstance Win32_Processor -Property Name, NumberOfCores, NumberOfLogicalProcessors)
+    }
+    $cpuInfo = $script:CpuInfo
 
     return @{
         services = @{
